@@ -97,6 +97,15 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.search(tag="connexión")), 3)
         self.assertEqual(self.store.search(tag="no-such-tag"), [])
 
+    def test_project_identity_survives_the_first_commit(self):
+        repo = Path(self.temp.name) / "fresh"
+        subprocess.run(["git", "init", "-q", "-b", "start", str(repo)], check=True)
+        before = project_identity(repo)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "--allow-empty", "-qm", "first"], check=True)
+        self.assertEqual((before["id"], before["branch"]), (project_identity(repo)["id"], "start"))
+        self.assertIsNotNone(before["git_common_dir"])
+
     def test_git_worktrees_share_project_identity(self):
         root = Path(self.temp.name)
         subprocess.run(["git", "init", "-q", "-b", "main", str(root / "repo")], check=True)

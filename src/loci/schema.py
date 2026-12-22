@@ -233,6 +233,15 @@ def area_from_scope(scope: str) -> str:
 _PROJECT_CACHE: dict[str, dict] = {}
 
 
+def _branch_name(head: Path) -> str:
+    """Branch from the HEAD file: unlike rev-parse, it works before the first commit."""
+    try:
+        ref = head.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return ref.removeprefix("ref: refs/heads/") if ref.startswith("ref: ") else "HEAD"
+
+
 def project_identity(cwd: str | Path) -> dict:
     cwd_path = Path(cwd).expanduser().resolve(strict=True)
     cache_key = str(cwd_path)
@@ -249,15 +258,15 @@ def project_identity(cwd: str | Path) -> dict:
         except OSError:
             pass
     result = subprocess.run(
-        ["git", "-C", str(cwd_path), "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "HEAD", "--abbrev-ref", "HEAD"],
+        ["git", "-C", str(cwd_path), "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "HEAD"],
         capture_output=True,
         text=True,
     )
     lines = [ln.strip() for ln in result.stdout.splitlines() if ln.strip()]
-    if result.returncode == 0 and len(lines) >= 3:
+    if result.returncode == 0 and len(lines) >= 2:
         common = Path(lines[0]).resolve()
         head_path = lines[1]
-        branch = lines[2]
+        branch = _branch_name(Path(head_path))
     else:
         common = None
         head_path = None

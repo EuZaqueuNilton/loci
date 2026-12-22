@@ -242,6 +242,30 @@ class HookTests(Base):
         self.assertNotIn("changelog", first)
         self.assertEqual(ask("it did not show up"), "")
 
+    def test_records_of_other_projects_stay_out(self):
+        repos = {}
+        for name in ("alpha", "beta"):
+            repos[name] = self.tmp / name
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repos[name])], check=True)
+        remember(self.store, "Billing architecture uses events", cwd=str(repos["beta"]), anchors=["topic:ACME-7", "command:make*"])
+        def ask(where, prompt):
+            return self.hook("claude", "UserPromptSubmit", prompt=prompt, cwd=str(repos[where]))
+        self.assertIn("events", ask("beta", "billing architecture"))
+        self.assertEqual(ask("alpha", "billing architecture"), "")
+        self.assertIn("events", ask("alpha", "what about ACME-7"))
+        call = {"tool_name": "Bash", "tool_input": {"command": "make all"}}
+        self.assertEqual(self.hook("claude", "PreToolUse", cwd=str(repos["alpha"]), **call), "")
+        self.assertIn("events", self.hook("claude", "PreToolUse", cwd=str(repos["beta"]), **call))
+        # An explicit search still reaches every project.
+        self.assertTrue(search_records(self.store, query="billing architecture", cwd=str(repos["alpha"])))
+
+    def test_automated_events_do_not_search(self):
+        remember(self.store, "Every pull request needs a changelog", area="user", anchors=["topic:pull request"])
+        self.assertIn("changelog", self.hook("claude", "UserPromptSubmit", prompt="open the pull request"))
+        event = "<task-notification><summary>pull request CI completed</summary></task-notification>"
+        for prompt in (event, "[SYSTEM NOTIFICATION - NOT USER INPUT]\n" + event):
+            self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt=prompt), "")
+
     def test_attachment_only_prompt_gets_nothing(self):
         remember(self.store, "Screens use the dark theme", area="user")
         self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt="[Image #1]"), "")

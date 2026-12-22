@@ -88,6 +88,7 @@ Three layers cover the right moment, from automatic to deliberate:
 
 1. **Hooks** deliver user rules at session start, records about the current branch once per session, and records that
    match a prompt or tool call. A long prompt needs two words in common with a record, and at most four matches are delivered.
+   Records of another project stay out unless you name their issue key.
 2. **Instructions** in the agent's root file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) say when to call `recall`, such as before asking
    you something you may have answered already, and when to call `remember`, such as right after you correct the agent.
 3. **The catalog** covers different wording. Search matches words, not meaning, so when nothing is close, `recall` lists

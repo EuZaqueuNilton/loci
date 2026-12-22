@@ -97,6 +97,10 @@ FOCUS_CHARS = 300
 _PLACEHOLDERS = re.compile(r"\[(?:image|pasted)[^\]]*\]|```.*?```|</?[a-z][^>]*>", re.IGNORECASE | re.DOTALL)
 
 
+# Events that clients submit as if they were prompts. Nobody is asking anything.
+_AUTOMATED = re.compile(r"\s*(?:<task-notification>|\[SYSTEM NOTIFICATION|<system-reminder>\s*\[SYSTEM NOTIFICATION)")
+
+
 def _focus(prompt: str) -> str:
     """The part of a prompt worth searching for: no attachments or code, only both ends if long."""
     text = _PLACEHOLDERS.sub(" ", prompt).strip()
@@ -175,7 +179,7 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
 
     if event == "UserPromptSubmit":
         prompt = _extract_prompt_text(payload)
-        if not prompt:
+        if not prompt or _AUTOMATED.match(prompt):
             return {}
         focus = _focus(prompt)
         issues = ISSUE_RE.findall(focus)
@@ -200,6 +204,7 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
             min_score=PROMPT_MIN_SCORE,
             require_strong=True,
             relative_floor=PROMPT_RELATIVE_FLOOR,
+            local_only=True,
         ) if focus else []
         branch = (project or {}).get("branch") or ""
         if session and branch.lower() not in DEFAULT_BRANCHES and session.get_meta("branch") != branch:
@@ -235,6 +240,7 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
             anchors=anchors,
             limit=6,
             min_score=5.0,
+            local_only=True,
         )
         route = match_active_route(store, anchors=anchors)
         header = format_header(project=project, route=route)

@@ -9,7 +9,7 @@ import re
 import sqlite3
 
 from .aliases import expand_query_terms
-from .entities import extract_entities, match_anchors
+from .entities import ISSUE_RE, extract_entities, match_anchors
 from .index import open_readonly_index
 from .lang import QUERY_STOPWORDS
 from .schema import (
@@ -72,6 +72,19 @@ def _area_weight(record: dict, project: dict | None) -> float:
     if area.startswith("session:"):
         return 0.65
     return 0.90
+
+
+def _belongs(record: dict, project: dict) -> bool:
+    area = record.get("area", "")
+    if not area.startswith(("project:", "session:")):
+        return True
+    return area == project["area"] or area in project.get("alias_areas", [])
+
+
+def _named_by_issue(record: dict, anchors: dict) -> bool:
+    """True when an issue key of the request is one of the record's topics (globs do not count)."""
+    issues = {topic.upper() for topic in anchors["topic"] if ISSUE_RE.fullmatch(topic)}
+    return any(topic.upper() in issues for topic in (record.get("anchors") or {}).get("topic") or [])
 
 
 def _jaccard(a: set[str], b: set[str]) -> float:
@@ -173,13 +186,15 @@ def search_records(
     require_strong: bool = False,
     context_anchors: dict | None = None,
     relative_floor: float = 0.0,
+    local_only: bool = False,
 ) -> list[SearchHit]:
     """Hybrid search.
 
     require_strong: keep only hits backed by a direct term, an anchor, a topic or an exact
     excerpt (fuzzy-only and neighbor-only hits are dropped). relative_floor: drop hits scoring
     below this fraction of the best hit. Both exist for automatic injection, where silence is
-    better than noise.
+    better than noise. local_only: inside a git project, skip records of other projects and
+    sessions, unless an issue key given in anchors names them.
     """
     if not 1 <= limit <= 100:
         raise ValueError("limit must be between 1 and 100.")
@@ -244,6 +259,9 @@ def search_records(
     finally:
         if conn is not None:
             conn.close()
+
+    if local_only and project and project["git_common_dir"]:
+        recs = {rid: r for rid, r in recs.items() if _belongs(r, project) or _named_by_issue(r, ctx_anchors)}
 
     if tag:
         recs = {rid: r for rid, r in recs.items() if tag in (r.get("tags") or [])}
