@@ -21,7 +21,7 @@ class SetupTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         patch = mock.patch.dict(os.environ, {
             # An empty PATH guarantees no real client CLI is ever called.
             "HOME": str(self.home), "PATH": str(self.home / "bin"),

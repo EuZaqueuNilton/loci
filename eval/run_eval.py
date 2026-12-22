@@ -203,6 +203,15 @@ def run_eval(root: Path | None, queries_path: Path, run_10x: bool = True) -> dic
                     if expect and expect[0] in text.splitlines()[1 if text.startswith("⌖") else 0]:
                         top1_hits += 1
 
+            elif mode == "prompt":
+                resp = process_hook(store, "claude", "UserPromptSubmit", {
+                    "cwd": cwd, "session_id": f"eval-{cid}", "prompt": case["query"]
+                })
+                text = resp.get("hookSpecificOutput", {}).get("additionalContext", "")
+                special_ok[cid] = any(f"·id {e}" in text for e in expect)
+                if not special_ok[cid]:
+                    failures.append(f"{cid}: expected {expect} in the prompt context, got: {text!r}")
+
             elif mode == "session_start":
                 budget_total += 1
                 max_tok = case.get("max_tokens", DEFAULT_BUDGETS["session_start"])

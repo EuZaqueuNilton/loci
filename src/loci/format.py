@@ -21,6 +21,8 @@ from .schema import (
 
 
 SESSION_TTL_DAYS = 7
+# Catalog shown when a search finds nothing close: about 30 short lines.
+CATALOG_BUDGET = 600
 
 
 def _session_db_path() -> Path:
@@ -292,6 +294,41 @@ def render_hits(
         if include_header:
             session.set_meta("last_header", header)
     return output, delivered, estimate_tokens(output)
+
+
+def render_catalog(
+    store, project: dict | None, *, budget: int = CATALOG_BUDGET, first: list | None = None,
+) -> tuple[str, list[str], int]:
+    """One short line per active record, closest areas first, for a model to choose from.
+
+    first: search hits worth listing on top. Returns (text, listed ids, tokens).
+    """
+    areas = {project["area"], *project.get("alias_areas", [])} if project else set()
+    lead = [h.record["id"] for h in first or []]
+
+    def order(rec: dict) -> tuple:
+        area = rec.get("area", "")
+        distance = 0 if area in areas else {"user": 1, "tools": 2, "env": 2}.get(area, 9)
+        return (lead.index(rec["id"]) if rec["id"] in lead else len(lead), distance, rec["id"])
+
+    records = [
+        r for r in store.records(normalize=True)
+        if r["status"] == "active" and effective_kind(r) != "episode"
+        and (r["id"] in lead or order(r)[1] < 9)
+    ]
+    lines: list[str] = []
+    listed: list[str] = []
+    used = 0
+    for rec in sorted(records, key=order):
+        line = f"- {short_id(rec['id'])}: {make_l0(rec.get('l0') or rec['title'], max_words=9)}"
+        if used + len(line) + 1 > budget * 4 - 40:
+            lines.append(f"... and {len(records) - len(listed)} more")
+            break
+        lines.append(line)
+        listed.append(rec["id"])
+        used += len(line) + 1
+    text = "\n".join(lines)
+    return text, listed, estimate_tokens(text)
 
 
 def render_session_map(

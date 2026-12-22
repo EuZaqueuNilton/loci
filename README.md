@@ -8,6 +8,7 @@ any other agent you describe in a small JSON file.
 - **Your files:** records are Markdown in a folder you own. The SQLite index is disposable.
 - **Contextual triggers:** a record can be anchored to a path, command, tool, or topic, and shows up when the agent gets there.
 - **Quiet by default:** strict token budgets, no repeats within a session, and nothing injected when nothing is relevant.
+- **Agents know when to use it:** setup writes clear cues for when to recall and when to remember into each agent's global instruction file.
 - **Conflict detection:** a new rule that contradicts an old one is reported, not silently stored. Replaced records keep their history.
 - **Guarded:** text from web pages or issues can never become a rule, and credentials are refused in records.
 - **Offline:** no network calls, no telemetry, no model needed.
@@ -80,6 +81,19 @@ send JSON on stdin and get plain text back.
 ```bash
 echo '{"cwd": "'"$PWD"'", "session_id": "42", "prompt": "how do I deploy?"}' | loci hook generic UserPromptSubmit
 ```
+
+## When agents recall and remember
+
+Three layers cover the right moment, from automatic to deliberate:
+
+1. **Hooks** deliver user rules at session start, records about the current branch once per session, and records that
+   match a prompt or tool call. A long prompt needs two words in common with a record, and at most four matches are delivered.
+2. **Instructions** in the agent's root file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) say when to call `recall`, such as before asking
+   you something you may have answered already, and when to call `remember`, such as right after you correct the agent.
+3. **The catalog** covers different wording. Search matches words, not meaning, so when nothing is close, `recall` lists
+   what is stored and the model picks by meaning.
+
+If you correct an agent and nothing is saved, it gets one reminder, in clients with a stop hook.
 
 ## Commands
 

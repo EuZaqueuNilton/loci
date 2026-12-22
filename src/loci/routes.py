@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from .entities import match_anchors
-from .schema import effective_kind, normalize_text
+from .lang import STOPWORDS
+from .schema import effective_kind, normalize_text, tokenize
 
 
 def list_routes(store) -> list[dict]:
@@ -30,17 +31,17 @@ def match_active_route(store, anchors: dict | None = None, query: str = "") -> d
     best = None
     best_score = 0
     q_norm = normalize_text(query)
+    q_words = {w for w in tokenize(query) if len(w) >= 4}
     for route in routes:
         score = 0
         if anchors and match_anchors(route.get("anchors"), anchors):
             score += 3
         if q_norm:
             if match_anchors({"topic": (route.get("anchors") or {}).get("topic", [])}, {"topic": [q_norm]}):
-                score += 2
-            title_norm = normalize_text(route.get("title", ""))
-            if any(w in title_norm for w in q_norm.split() if len(w) >= 4):
                 score += 1
-        if score > best_score:
+            # One shared word is a coincidence; two words of the title name the route.
+            score += len(q_words & (set(tokenize(route.get("title", ""))) - STOPWORDS))
+        if score >= 2 and score > best_score:
             best_score = score
             best = route
     if not best:

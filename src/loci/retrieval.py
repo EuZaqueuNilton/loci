@@ -1,6 +1,7 @@
 """Hybrid retrieval: FTS5 BM25 + trigram + aliases + anchors + 1-hop neighbors + ranking."""
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 from functools import lru_cache
 import json
@@ -31,6 +32,7 @@ class SearchHit:
     score: float
     reason: str
     stale_check: bool = False
+    strong: bool = False
 
 
 def _short_reason(parts: list[str]) -> str:
@@ -41,8 +43,10 @@ def _short_reason(parts: list[str]) -> str:
 
 # A term found in more than this share of records is too common to be strong evidence.
 STRONG_TERM_MAX_SHARE = 0.08
-# From this many meaningful words on, a single rare word in common is not enough evidence.
-LONG_PROMPT_TOKENS = 6
+# From this many words on, one word in common is a coincidence: two are needed.
+LONG_PROMPT_WORDS = 6
+# Words scored per query. Long pasted text would otherwise match everything, slowly.
+MAX_QUERY_TOKENS = 32
 
 def _meaningful_tokens(tokens: list[str]) -> list[str]:
     filtered = [t for t in tokens if len(t) >= 2 and t not in QUERY_STOPWORDS]
@@ -190,10 +194,6 @@ def search_records(
             project = None
 
     ctx_anchors = normalize_anchors(anchors) if anchors else normalize_anchors(None)
-    if project and project.get("branch"):
-        br = project["branch"]
-        if br.lower() not in {"main", "master", "develop", "dev", "head"} and br not in ctx_anchors["topic"]:
-            ctx_anchors["topic"].append(br)
     has_ctx_anchors = any(ctx_anchors.values())
 
     query_str = (query or "").strip()
@@ -202,7 +202,7 @@ def search_records(
         area=project["area"] if project else None,
         root=store.root,
     )
-    primary_tokens = _meaningful_tokens(raw_primary)
+    primary_tokens = list(dict.fromkeys(_meaningful_tokens(raw_primary)))[:MAX_QUERY_TOKENS]
     has_query = bool(query_str)
 
     # Load only active records metadata (and links/entities on demand for speed).
@@ -291,27 +291,26 @@ def search_records(
             base_scores[rid] = base_scores.get(rid, 0.0) + min(anchor_bonus, 22.0)
             strong.add(rid)
 
-    # Ambient context (e.g. the git branch): a small boost, never strong evidence on its own,
-    # otherwise every record about the current branch would match every prompt.
-    if context_anchors:
-        weak_ctx = normalize_anchors(context_anchors)
-        for rid, rec in recs.items():
-            if match_anchors(rec.get("anchors"), weak_ctx):
-                base_scores[rid] = base_scores.get(rid, 0.0) + 2.0
-                reasons.setdefault(rid, []).append("context")
+    # Words of the query that count as evidence, per record. A topic anchor adds its own words;
+    # a topic of several words, or an issue key, is specific enough to stand alone.
+    evidence: dict[str, set[str]] = {}
+    needed = 2 if len(raw_primary) >= LONG_PROMPT_WORDS else 1
 
-    # Also match topic anchors inferred directly from the prompt text (gentle boost).
+    # Topic anchors named in the query itself, singular or plural.
     if has_query:
-        prompt_topics = {"topic": [query_str]}
+        query_words = {_singular(tok) for tok in raw_primary}
         for rid, rec in recs.items():
-            rec_topics = (rec.get("anchors") or {}).get("topic") or []
-            if not rec_topics:
-                continue
-            hits = match_anchors({"topic": rec_topics}, prompt_topics)
-            if hits:
-                base_scores[rid] = base_scores.get(rid, 0.0) + 1.4
-                reasons.setdefault(rid, []).append(f"topic {hits[0][1]}")
-                strong.add(rid)
+            named = [
+                topic for topic in (rec.get("anchors") or {}).get("topic") or []
+                if _singular(normalize_text(topic)) in query_words
+                or match_anchors({"topic": [topic]}, {"topic": [query_str]})
+            ]
+            if named:
+                words = {_singular(tok) for topic in named for tok in tokenize(topic)}
+                # Each further topic word counts more: long prompts dilute the lexical score.
+                base_scores[rid] = base_scores.get(rid, 0.0) + 1.4 + 4.0 * (len(words) - 1)
+                reasons.setdefault(rid, []).append(f"topic {named[0][:20]}")
+                evidence.setdefault(rid, set()).update(words)
 
     # Lexical (FTS5 BM25 + coverage) scores.
     if primary_tokens:
@@ -320,11 +319,7 @@ def search_records(
                 continue
             lex_score, matched_term = fts_val[0], fts_val[1]
             base_scores[rid] = base_scores.get(rid, 0.0) + lex_score
-            # Strong = discriminative terms found in short fields. A long, chatty prompt needs two
-            # of them: one rare word in common is usually a coincidence.
-            needed = 2 if len(primary_tokens) >= LONG_PROMPT_TOKENS else 1
-            if (fts_val[2] if len(fts_val) > 2 else int(bool(matched_term))) >= needed:
-                strong.add(rid)
+            evidence.setdefault(rid, set()).update(_singular(term) for term in fts_val[2])
             if matched_term:
                 reasons.setdefault(rid, []).append(f"term {matched_term}")
 
@@ -355,6 +350,20 @@ def search_records(
                 base_scores[rid] = base_scores.get(rid, 0.0) + 6.0
                 reasons.setdefault(rid, []).append("exact excerpt")
                 strong.add(rid)
+
+    strong.update(rid for rid, words in evidence.items() if len(words) >= needed)
+
+    # Ambient context (the git branch) only reorders records that already matched something.
+    # On its own it says nothing about this request, so it never brings a record in.
+    branch = (project or {}).get("branch") or ""
+    weak_ctx = normalize_anchors(context_anchors) if context_anchors else normalize_anchors(None)
+    if branch.lower() not in {"", "main", "master", "develop", "dev", "head"} and branch not in weak_ctx["topic"]:
+        weak_ctx["topic"].append(branch)
+    if any(weak_ctx.values()):
+        for rid in base_scores:
+            if match_anchors(recs[rid].get("anchors"), weak_ctx):
+                base_scores[rid] += 2.0
+                reasons.setdefault(rid, []).append("context")
 
     # 1-hop neighborhood boost from top seeds (only when index loaded lazily below).
     seeds = sorted(base_scores.items(), key=lambda x: -x[1])[:4]
@@ -419,11 +428,12 @@ def search_records(
                 score=final_score,
                 reason=_short_reason(reasons.get(rid, ["relevance"])),
                 stale_check=stale,
+                strong=rid in strong or rid == exact_id_match,
             )
         )
 
     if require_strong:
-        candidates = [h for h in candidates if h.record["id"] in strong or h.record["id"] == exact_id_match]
+        candidates = [h for h in candidates if h.strong]
     candidates.sort(key=lambda h: (-h.score, h.record["id"]))
     if relative_floor and candidates:
         floor = candidates[0].score * relative_floor
@@ -455,13 +465,40 @@ def _stem(tok: str) -> str:
     return tok
 
 
+def _singular(tok: str) -> str:
+    """One spelling per word, so "teste" and "testes" count as the same evidence."""
+    if tok.endswith("ens") and len(tok) >= 5:
+        return tok[:-3] + "em"
+    return tok[:-1] if tok.endswith("s") and len(tok) >= 4 else tok
+
+
+class _Words:
+    """Word set with fast "does any word start with ..." checks, plural forms included."""
+
+    __slots__ = ("words", "stems")
+
+    def __init__(self, words: set[str]):
+        self.words = sorted(words)
+        self.stems = sorted({_stem(w) for w in words})
+
+    def has(self, term: str) -> bool:
+        stem = _stem(term)
+        return _any_prefix(self.words, term) or _any_prefix(self.words, stem) or _any_prefix(self.stems, stem)
+
+
+def _any_prefix(ordered: list[str], prefix: str) -> bool:
+    at = bisect_left(ordered, prefix)
+    return at < len(ordered) and ordered[at].startswith(prefix)
+
+
 def _score_fts(
     conn: sqlite3.Connection,
     primary: list[str],
     aliases: list[str],
     include_history: bool,
     scope: str | None,
-) -> dict[str, tuple[float, str]]:
+) -> dict[str, tuple[float, str, set[str]]]:
+    """Per record: score, label term, and the discriminative terms found in its short fields."""
     if not primary:
         return {}
     # Score primary query terms with BM25 (no alias inflation inside BM25).
@@ -491,15 +528,11 @@ def _score_fts(
     )
     primary_set = set(prim_terms)
     alias_set = set(aliases)
-    out: dict[str, tuple[float, str]] = {}
+    out: dict[str, tuple[float, str, set[str]]] = {}
     try:
         rows = conn.execute(sql, params).fetchall()
     except sqlite3.Error:
         return {}
-
-    def _hit_any(term: str, pool: set[str]) -> bool:
-        st = _stem(term)
-        return any(p.startswith(term) or p.startswith(st) or _stem(p).startswith(st) for p in pool)
 
     # Compute document frequency of primary terms across retrieved rows for lightweight IDF boost.
     row_toks = []
@@ -510,11 +543,13 @@ def _score_fts(
         f_tags = set(tokenize(tags))
         f_anc = set(tokenize(anc))
         f_body = set(tokenize(body))
-        all_toks = f_title | f_l0 | f_tags | f_anc | f_body
+        short_toks = _Words(f_title | f_l0)
+        mid_toks = _Words(f_tags | f_anc)
+        all_toks = _Words(f_title | f_l0 | f_tags | f_anc | f_body)
         for t in primary_set:
-            if _hit_any(t, all_toks):
+            if all_toks.has(t):
                 df[t] += 1
-        row_toks.append((rid, f_title, f_l0, f_tags, f_anc, f_body, all_toks, max(0.0, -float(bm))))
+        row_toks.append((rid, short_toks, mid_toks, all_toks, max(0.0, -float(bm))))
 
     n_docs = max(len(rows), 1)
     # Corpus-wide frequency decides which terms are discriminative enough to count as strong
@@ -533,9 +568,9 @@ def _score_fts(
         except sqlite3.Error:
             corpus_df[t] = df.get(t, 0)
     common_cut = max(3, int(corpus * STRONG_TERM_MAX_SHARE))
-    for rid, f_title, f_l0, f_tags, f_anc, f_body, all_toks, bm_pos in row_toks:
-        prim_hits = [t for t in primary_set if _hit_any(t, all_toks)]
-        alias_hits = [t for t in alias_set if _hit_any(t, all_toks)]
+    for rid, short_toks, mid_toks, all_toks, bm_pos in row_toks:
+        prim_hits = [t for t in primary_set if all_toks.has(t)]
+        alias_hits = [t for t in alias_set if all_toks.has(t)]
         cov = len(prim_hits) / max(len(primary_set), 1)
         idf_sum = 0.0
         field_bonus = 0.0
@@ -547,9 +582,9 @@ def _score_fts(
             if df[t] < rarest_df:
                 rarest_df = df[t]
                 rarest_term = t
-            if _hit_any(t, f_l0) or _hit_any(t, f_title):
+            if short_toks.has(t):
                 field_bonus += 2.6 * (idf * 0.65)
-            elif _hit_any(t, f_anc) or _hit_any(t, f_tags):
+            elif mid_toks.has(t):
                 field_bonus += 1.6 * (idf * 0.55)
             else:
                 field_bonus += 0.6 * (idf * 0.5)
@@ -558,12 +593,10 @@ def _score_fts(
         if cov < 0.5 and len(primary_set) >= 2 and not alias_hits:
             total *= 0.5
         matched_term = rarest_term or (prim_hits[0] if prim_hits else (alias_hits[0] if alias_hits else ""))
-        strong_terms = sum(
-            1 for t in prim_hits
-            if len(t) >= 3
-            and corpus_df.get(t, 0) <= common_cut
-            and (_hit_any(t, f_l0) or _hit_any(t, f_title) or _hit_any(t, f_tags) or _hit_any(t, f_anc))
-        )
+        strong_terms = {
+            t for t in prim_hits
+            if len(t) >= 3 and corpus_df.get(t, 0) <= common_cut and (short_toks.has(t) or mid_toks.has(t))
+        }
         out[rid] = (total, matched_term, strong_terms)
     return out
 
@@ -614,10 +647,12 @@ def _score_trigram(conn: sqlite3.Connection, query_str: str, primary: list[str])
     return out
 
 
-def _score_lexical_fallback(recs: dict[str, dict], primary: list[str], aliases: list[str]) -> dict[str, tuple[float, str]]:
+def _score_lexical_fallback(
+    recs: dict[str, dict], primary: list[str], aliases: list[str]
+) -> dict[str, tuple[float, str, set[str]]]:
     primary_set = set(primary)
     alias_set = set(aliases)
-    out: dict[str, tuple[float, str]] = {}
+    out: dict[str, tuple[float, str, set[str]]] = {}
     doc_freq = {t: 0 for t in primary_set}
     for rec in recs.values():
         toks = set(tokenize(" ".join([rec.get("title", ""), rec.get("l0", ""), rec.get("body", ""), " ".join(rec.get("tags", []))])))
@@ -651,7 +686,7 @@ def _score_lexical_fallback(recs: dict[str, dict], primary: list[str], aliases: 
                 bonus += 0.6
         total = cov * 6.5 + bonus + min(len(alias_hits) * 0.55, 2.2)
         short = f_title | f_l0 | f_tags | f_anc
-        strong_terms = sum(1 for t in prim_hits if len(t) >= 3 and doc_freq.get(t, 0) <= common_cut and _hit(t, short))
+        strong_terms = {t for t in prim_hits if len(t) >= 3 and doc_freq.get(t, 0) <= common_cut and _hit(t, short)}
         out[rid] = (total, prim_hits[0] if prim_hits else alias_hits[0], strong_terms)
     return out
 

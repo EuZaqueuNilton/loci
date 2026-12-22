@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     rem.add_argument("--supersedes")
     rem.add_argument("--area", choices=["user", "project", "env", "tools"], help="where the record lives (default: inferred)")
     rem.add_argument("--provenance", default="user_said", choices=["user_said", "observed", "external", "inferred"])
-    rem.add_argument("--volatility", default="stable", choices=["stable", "volatile"])
+    rem.add_argument("--volatility", choices=["stable", "volatile"])
     rem.add_argument("--cwd", default=".")
     rem.add_argument("--tag", action="append", default=[])
     rem.add_argument("--source", action="append", default=[])

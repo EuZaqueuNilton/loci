@@ -3,7 +3,7 @@
 Python API: `from loci import Store`, then store.remember(...), store.search(...), store.show(...).
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = ["Store", "__version__"]
 
 

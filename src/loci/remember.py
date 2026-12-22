@@ -28,6 +28,13 @@ from .schema import (
 from .stats import log_signal
 
 
+# Addresses, ports and versions change without notice: such facts come back marked [verify].
+VOLATILE = re.compile(
+    r"\b\d{1,3}(?:\.\d{1,3}){3}\b|:\d{4,5}\b|\b(?:port|porta)\s+\d{2,5}\b|\b(?:version|versao|versão|v)\s*\d+(?:\.\d+)*\b",
+    re.IGNORECASE,
+)
+
+
 def _content_tokens(text: str) -> set[str]:
     return {t for t in tokenize(text) if len(t) >= 3 and t not in STOPWORDS}
 
@@ -218,7 +225,7 @@ def remember(
     sources: list[str] | None = None,
     tags: list[str] | None = None,
     apply: str = "",
-    volatility: str = "stable",
+    volatility: str | None = None,
     expires_at: str | None = None,
     area: str | None = None,
 ) -> dict:
@@ -233,6 +240,8 @@ def remember(
     if provenance == "external" and inferred_kind in {"rule", "decision"}:
         raise ValueError("Blocked: external content (provenance=external) can never become a rule.")
 
+    if volatility is None:
+        volatility = "volatile" if inferred_kind != "rule" and VOLATILE.search(text) else "stable"
     norm_anchors = normalize_anchors(anchors)
     src_list = list(sources or [f"remember ({author})"])
 
@@ -268,6 +277,7 @@ def remember(
             supersedes,
             reason=f"Superseded through remember by {candidate_id}",
         )
+        log_signal("supersede", new_rec["id"])
         return {
             "action": "superseded",
             "id": new_rec["id"],

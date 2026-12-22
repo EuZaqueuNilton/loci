@@ -112,6 +112,19 @@ def log_signal(kind: str, detail: str = "", db_path: Path | None = None) -> None
         pass
 
 
+def saved_since(timestamp: str, db_path: Path | None = None) -> bool:
+    """True when some record was saved after an ISO timestamp."""
+    try:
+        with closing(_connect(db_path)) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM signals WHERE kind IN ('remember', 'merge', 'supersede') AND ts >= ? LIMIT 1",
+                (timestamp[:19],),
+            ).fetchone()
+            return row is not None
+    except sqlite3.Error:
+        return False
+
+
 def get_stats(store, db_path: Path | None = None) -> dict:
     active_ids = {r["id"] for r in store.records(normalize=True) if r["status"] == "active"}
     with closing(_connect(db_path)) as conn:

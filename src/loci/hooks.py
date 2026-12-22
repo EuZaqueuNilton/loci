@@ -10,28 +10,26 @@ import signal
 import sys
 
 from .clients import get_client
-from .entities import ISSUE_RE
+from .entities import ISSUE_RE, match_anchors
 from .format import SessionState, format_header, render_hits, render_session_map
-from .lang import DURABLE_CUES
+from .lang import DURABLE_CUES, REPEATED_CUES
 from .remember import _content_tokens, _jaccard, remember
-from .retrieval import search_records
+from .retrieval import SearchHit, search_records
 from .routes import match_active_route
 from .schema import (
     DEFAULT_BUDGETS,
     effective_kind,
+    is_volatile_stale,
     loci_state_dir,
     normalize_anchors,
     normalize_text,
+    now_iso,
     project_identity,
 )
-from .stats import log_injection, log_signal
+from .stats import log_injection, log_signal, saved_since
 
 
 HOOK_TIMEOUT_SECONDS = 1.5
-
-EDIT_TOOLS = {
-    "Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "edit_file", "write_file", "replace",
-}
 
 
 def _log_error(message: str) -> None:
@@ -46,8 +44,8 @@ def _log_error(message: str) -> None:
         pass
 
 
-def _extract_tool_anchors(payload: dict) -> tuple[dict, bool]:
-    """Extract path/command/tool anchors and whether the tool edits files."""
+def _extract_tool_anchors(payload: dict) -> dict:
+    """Extract path, command and tool anchors from a tool call."""
     tool_name = str(payload.get("tool_name") or payload.get("tool") or "").strip()
     tool_input = payload.get("tool_input") or payload.get("input") or {}
     if isinstance(tool_input, str):
@@ -78,14 +76,12 @@ def _extract_tool_anchors(payload: dict) -> tuple[dict, bool]:
         elif isinstance(val, list) and val:
             cmds.append(" ".join(str(x) for x in val))
 
-    anchors = normalize_anchors({
+    return normalize_anchors({
         "path": paths,
         "command": cmds,
         "tool": tools,
         "topic": [],
     })
-    is_edit = tool_name in EDIT_TOOLS
-    return anchors, is_edit
 
 
 def _extract_prompt_text(payload: dict) -> str:
@@ -94,6 +90,30 @@ def _extract_prompt_text(payload: dict) -> str:
         if isinstance(val, str) and val.strip():
             return val.strip()
     return ""
+
+
+# People state a request at the start or the end; the middle of a long prompt is pasted material.
+FOCUS_CHARS = 300
+_PLACEHOLDERS = re.compile(r"\[(?:image|pasted)[^\]]*\]|```.*?```|</?[a-z][^>]*>", re.IGNORECASE | re.DOTALL)
+
+
+def _focus(prompt: str) -> str:
+    """The part of a prompt worth searching for: no attachments or code, only both ends if long."""
+    text = _PLACEHOLDERS.sub(" ", prompt).strip()
+    if len(text) <= 2 * FOCUS_CHARS:
+        return text
+    return text[:FOCUS_CHARS].rsplit(None, 1)[0] + " " + text[-FOCUS_CHARS:].split(None, 1)[-1]
+
+
+def _branch_records(store, branch: str) -> list[SearchHit]:
+    """Records about the exact issue or topic the branch is named after (globs do not count)."""
+    hits = []
+    for rec in store.records(normalize=True):
+        topics = [t for t in (rec.get("anchors") or {}).get("topic") or [] if "*" not in t and len(t) >= 4]
+        if rec["status"] == "active" and match_anchors({"topic": topics}, {"topic": [branch]}):
+            hits.append(SearchHit(record=rec, score=1.0, reason="branch", stale_check=is_volatile_stale(rec), strong=True))
+    hits.sort(key=lambda h: h.record.get("updated_at") or "", reverse=True)
+    return hits[:BRANCH_LIMIT]
 
 
 def _check_repeat_correction(store, prompt: str) -> str | None:
@@ -119,7 +139,10 @@ def _hook_response(event: str, text: str) -> dict:
 
 # Automatic injection on every prompt: silence beats noise.
 PROMPT_MIN_SCORE = 6.0
-PROMPT_RELATIVE_FLOOR = 0.35
+PROMPT_RELATIVE_FLOOR = 0.5
+PROMPT_LIMIT = 4
+BRANCH_LIMIT = 2
+DEFAULT_BRANCHES = {"", "main", "master", "develop", "dev", "head"}
 
 
 def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
@@ -154,29 +177,37 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
         prompt = _extract_prompt_text(payload)
         if not prompt:
             return {}
-        norm_prompt = normalize_text(prompt)
-        issues = ISSUE_RE.findall(prompt)
+        focus = _focus(prompt)
+        issues = ISSUE_RE.findall(focus)
         anchors = normalize_anchors({"topic": list(dict.fromkeys(issues))})
-        branch = project.get("branch") if project else None
-        context_anchors = {"topic": [branch]} if branch else None
-        is_correction = bool(DURABLE_CUES.search(norm_prompt))
-        footer = "↳ this looks like a lasting rule: consider remember" if is_correction else ""
-        if is_correction and session:
-            session.set_meta("user_corrected", "1")
-            _check_repeat_correction(store, prompt)
+        # Cues are read only in prompts short enough to be typed: long ones quote other people.
+        norm_prompt = normalize_text(prompt) if len(prompt) <= 2 * FOCUS_CHARS else ""
+        footer = ""
+        if DURABLE_CUES.search(norm_prompt):
+            footer = "↳ this looks like a lasting rule: consider remember"
+            if REPEATED_CUES.search(norm_prompt):
+                footer = "↳ the user is repeating themselves: recall what is known, then remember it"
+            if session:
+                session.set_meta("corrected_at", now_iso())
+                _check_repeat_correction(store, prompt)
 
         hits = search_records(
             store,
-            query=prompt,
+            query=focus,
             cwd=cwd,
             anchors=anchors,
-            limit=8,
+            limit=PROMPT_LIMIT,
             min_score=PROMPT_MIN_SCORE,
             require_strong=True,
             relative_floor=PROMPT_RELATIVE_FLOOR,
-            context_anchors=context_anchors,
-        )
-        route = match_active_route(store, anchors=anchors, query=prompt)
+        ) if focus else []
+        branch = (project or {}).get("branch") or ""
+        if session and branch.lower() not in DEFAULT_BRANCHES and session.get_meta("branch") != branch:
+            # What is known about the current issue: once per session, not on every prompt.
+            session.set_meta("branch", branch)
+            known = {h.record["id"] for h in hits}
+            hits += [h for h in _branch_records(store, branch) if h.record["id"] not in known]
+        route = match_active_route(store, anchors=anchors, query=focus)
         header = format_header(project=project, issue=issues[0] if issues else None, route=route)
         text, delivered, tokens = render_hits(
             hits,
@@ -193,9 +224,7 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
         return _hook_response(native_event, text)
 
     if event == "PreToolUse":
-        anchors, is_edit = _extract_tool_anchors(payload)
-        if is_edit and session:
-            session.set_meta("edited", "1")
+        anchors = _extract_tool_anchors(payload)
         if not any(anchors.values()):
             return {}
         # Only match records with explicit anchors to avoid noisy lexical hits on tool calls.
@@ -240,17 +269,12 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
         return {}
 
     if event == "Stop":
-        if not session:
-            return {}
-        if session.get_meta("stop_reminded") == "1":
-            return {}
-        edited = session.get_meta("edited") == "1"
-        corrected = session.get_meta("user_corrected") == "1"
-        if not (edited or corrected):
+        # One reminder per session, only for a correction nobody saved.
+        corrected_at = session.get_meta("corrected_at") if session else ""
+        if not corrected_at or session.get_meta("stop_reminded") or saved_since(corrected_at):
             return {}
         session.set_meta("stop_reminded", "1")
-        msg = "↳ this task had edits or a correction: consider saving lasting lessons with remember"
-        return _hook_response(native_event, msg)
+        return _hook_response(native_event, "↳ the user corrected something in this session and nothing was saved: consider remember")
 
     return {}
 

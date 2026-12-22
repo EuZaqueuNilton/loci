@@ -28,7 +28,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        self.tmp = Path(tmp.name).resolve()
         self.state = self.tmp / "state"
         patch = mock.patch.dict(os.environ, {
             "HOME": str(self.tmp / "home"), "LOCI_STATE_DIR": str(self.state),
@@ -112,6 +112,12 @@ class RememberTests(Base):
         ):
             self.assertIsNone(reason(new, old), (new, old))
 
+    def test_changeable_facts_are_volatile(self):
+        def volatility(text):
+            return self.store.show(remember(self.store, text, area="env")["id"])["volatility"]
+        self.assertEqual(volatility("The staging database listens on port 5433"), "volatile")
+        self.assertEqual(volatility("Invoices are rounded per line"), "stable")
+
     def test_area_is_explicit_or_inferred(self):
         cwd = str(self.tmp)
         def saved(text, **options):
@@ -123,6 +129,25 @@ class RememberTests(Base):
         self.assertTrue(saved("titles are unique", anchors=["tool:mcp__tracker__add"]).startswith("tools/tracker/"))
         with self.assertRaises(ValueError):
             saved("whatever this is", area="nowhere")
+
+
+class RecallToolTests(Base):
+    def test_catalog_replaces_an_empty_answer(self):
+        import asyncio
+        from loci.mcp_server import create_server
+
+        remember(self.store, "Deploys go out on Tuesdays only", area="user")
+        server = create_server(self.store.root)
+
+        def recall(**arguments):
+            result = asyncio.run(server.call_tool("recall", {"cwd": str(self.tmp), **arguments}))
+            return str(result)
+
+        self.assertIn("[rule]", recall(query="deploys Tuesdays").replace("[fact]", "[rule]"))
+        for arguments in ({}, {"query": "publishing schedule"}):
+            answer = recall(**arguments)
+            self.assertIn("deploys-go-out-on-tuesdays-only:", answer)
+        self.assertIn("id: user/", recall(query="deploys-go-out-on-tuesdays-only", level="L2"))
 
 
 class LayoutTests(Base):
@@ -192,6 +217,53 @@ class HookTests(Base):
             self.assertIn("lasting rule", self.hook("claude", "UserPromptSubmit", prompt=prompt, **session))
             self.assertIn("remember", self.hook("claude", "Stop", **session))
             self.assertEqual(self.hook("claude", "Stop", **session), "")
+
+    def test_saved_correction_needs_no_reminder(self):
+        self.hook("claude", "UserPromptSubmit", prompt="always answer in English", session_id="s")
+        remember(self.store, "always answer in English", area="user")
+        self.assertEqual(self.hook("claude", "Stop", session_id="s"), "")
+
+    def test_repeated_request_and_quoted_text_cues(self):
+        self.assertIn("repeating", self.hook("claude", "UserPromptSubmit", prompt="eu já te falei pra não usar tabs"))
+        quoted = "Summary of the worker. " + "It always writes long logs. " * 40
+        self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt=quoted), "")
+
+    def test_branch_records_arrive_once_and_never_as_noise(self):
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "init", "-q", "-b", "feat/ACME-7", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                        "commit", "--allow-empty", "-qm", "x"], check=True)
+        remember(self.store, "The export of ACME-7 is blocked by the tax service", anchors=["topic:ACME-7"], area="user")
+        remember(self.store, "Every ticket needs a changelog entry", anchors=["topic:ACME-*"], area="user")
+        def ask(prompt, session="s"):
+            return self.hook("claude", "UserPromptSubmit", prompt=prompt, session_id=session, cwd=str(repo))
+        first = ask("it did not show up")
+        self.assertIn("tax service", first)
+        self.assertNotIn("changelog", first)
+        self.assertEqual(ask("it did not show up"), "")
+
+    def test_attachment_only_prompt_gets_nothing(self):
+        remember(self.store, "Screens use the dark theme", area="user")
+        self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt="[Image #1]"), "")
+
+    def test_long_prompt_needs_two_shared_words(self):
+        remember(self.store, "Workers run on the cheap model", area="user", anchors=["topic:model"])
+        self.assertIn("cheap", self.hook("claude", "UserPromptSubmit", prompt="which model?"))
+        prompt = "so could we also explain how the model finds what it needs at the right moment"
+        self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt=prompt), "")
+
+    def test_topics_match_singular_and_plural(self):
+        remember(self.store, "Give the staging address", area="user", anchors=["topic:url", "topic:testes"])
+        self.assertIn("staging", self.hook("claude", "UserPromptSubmit", prompt="me passa a url de teste desse ambiente"))
+
+    def test_route_needs_more_than_one_title_word(self):
+        self.store.put({
+            "id": "tools/tracker/route-deliver", "title": "Route: deliver ticket for testing", "kind": "route",
+            "body": "steps", "sources": ["test"], "route_steps": [{"label": "run tests"}, {"label": "comment"}],
+        })
+        from loci.routes import match_active_route
+        self.assertIsNone(match_active_route(self.store, query="this ticket looks odd"))
+        self.assertIsNotNone(match_active_route(self.store, query="deliver the ticket"))
 
     def test_hook_command_fails_open(self):
         def run(client, event, stdin):

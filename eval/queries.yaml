@@ -1,5 +1,5 @@
 # Public evaluation of Loci on the synthetic store built by eval/fixture.py
-# Fields: id, mode (search|pretool|session_start|dedup|conflict|external_guard|noise),
+# Fields: id, mode (search|pretool|prompt|session_start|dedup|conflict|external_guard|noise),
 # query/tool/command/path/cwd, expect (ids or last segments), expect_all, top1_required, max_tokens.
 # cwd "{project}" becomes the folder of the fictional project.
 
@@ -153,3 +153,41 @@
   cwd: "{project}"
   tool: "Bash"
   command: "sed -i 's/a/b/' notes.txt"
+
+# Drawn from the shapes of real prompts that used to pull in unrelated records.
+- id: n06_noise_short_reaction
+  cwd: "{project}"
+  mode: noise
+  query: "it did not show up"
+
+- id: n07_noise_attachment
+  cwd: "{project}"
+  mode: noise
+  query: "[Image #1]"
+
+- id: n08_noise_one_shared_word
+  cwd: "{project}"
+  mode: noise
+  query: "could you explain why the api of this library changed so much between releases"
+
+- id: n09_noise_agent_message
+  cwd: "{project}"
+  mode: noise
+  query: "From: worker-12 (done). Subject: review finished. I read the files, compared the results and wrote a summary for the coordinator"
+
+- id: p01_prompt_pr
+  cwd: "{project}"
+  mode: prompt
+  query: "open the pr"
+  expect: ["commit-no-signature"]
+
+- id: p02_prompt_portuguese
+  cwd: "{project}"
+  mode: prompt
+  query: "gera a exportação do relatório de vendas pra mim"
+  expect: ["exportacao"]
+
+- id: n10_noise_go_ahead
+  cwd: "{project}"
+  mode: noise
+  query: "go ahead and deliver whatever seems useful"

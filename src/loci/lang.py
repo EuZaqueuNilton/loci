@@ -26,22 +26,34 @@ QUERY_STOPWORDS = {
     "a", "o", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "em", "no", "na",
     "nos", "nas", "para", "pra", "por", "com", "sem", "que", "se", "ao", "aos", "e", "ou",
     "qual", "quais", "onde", "como", "posso", "precisa", "usar", "pelo", "pela", "seu", "sua",
+    "nao", "ja", "mas", "mais", "mesmo", "ainda", "agora", "aqui", "tudo", "todo", "todos", "toda", "todas",
+    "isso", "esse", "essa", "este", "esta", "estao", "tem", "ter", "ser", "foi", "vai", "vamos", "voce", "gente",
+    "pode", "quero", "fazer", "faca", "veja", "ver", "acho", "melhor", "fica", "ficar", "algo", "nada",
     # English
     "the", "and", "or", "for", "with", "to", "of", "in", "on", "is", "are", "how", "what",
     "an", "i", "my", "we", "you", "it", "this", "that", "can", "should", "does", "did",
-    "where", "when", "which", "from", "be",
+    "where", "when", "which", "from", "be", "not", "but", "do", "me", "your", "all", "any", "some", "now",
+    "just", "please", "make", "want", "need", "have", "has", "was", "will", "would", "could",
 }
 
 _DONT = r"(?:do\s+not|don['’]?t)"
 
-# The user is stating a lasting preference or correcting the agent.
-DURABLE_CUES = re.compile(
-    r"\b(?:sempre|nunca|nao\s+quero|de\s+agora\s+em\s+diante|faca\s+assim|pare\s+de|lembre(?:\s+disso|\s+que)?"
-    rf"|always|never|from\s+now\s+on|i\s+{_DONT}\s+want|stop\s+\w+ing|remember\s+(?:this|that|to))\b"
+# The user states a lasting preference.
+_LASTING = (
+    r"sempre|nunca|nao\s+quero|de\s+agora\s+em\s+diante|a\s+partir\s+de\s+agora|da\s+proxima\s+vez"
+    r"|faca\s+assim|pare\s+de|lembre(?:\s+disso|\s+que)?"
+    rf"|always|never|from\s+now\s+on|going\s+forward|next\s+time|i\s+{_DONT}\s+want|stop\s+\w+ing|remember\s+(?:this|that|to)"
 )
+# The user repeats something the agent should already know.
+_REPEATED = (
+    r"ja\s+(?:te\s+)?(?:falei|disse|pedi|avisei|expliquei)|como\s+(?:eu\s+)?(?:falei|disse|pedi)|de\s+novo\s+isso"
+    r"|(?:i\s+)?(?:already|just)\s+(?:told|said|asked)|as\s+i\s+(?:said|told|asked)|i\s+told\s+you"
+)
+DURABLE_CUES = re.compile(rf"\b(?:{_LASTING}|{_REPEATED})\b")
+REPEATED_CUES = re.compile(rf"\b(?:{_REPEATED})\b")
 
 # Wording that makes a new record a rule when no kind is given.
-RULE_CUES = re.compile(DURABLE_CUES.pattern + r"|\b(?:proibido|obrigatorio|prefiro|i\s+prefer|forbidden|mandatory)\b")
+RULE_CUES = re.compile(rf"\b(?:{_LASTING}|proibido|obrigatorio|prefiro|i\s+prefer|forbidden|mandatory)\b")
 
 # Wording that makes a new record a pointer to repository docs.
 POINTER_CUES = re.compile(r"\b(?:leia|consulte|veja|read|see|check)\s+(?:the\s+)?(?:wiki/|docs?/|agents\.md|readme|contributing)")
