@@ -21,8 +21,17 @@ from .schema import (
 
 
 SESSION_TTL_DAYS = 7
-# Catalog shown when a search finds nothing close: about 30 short lines.
-CATALOG_BUDGET = 600
+INDEX_LINE_CHARS = 80
+# Index shown when a search finds nothing close: about 25 lines.
+SHORT_INDEX_BUDGET = 600
+
+
+def index_budget() -> int:
+    """Tokens for the session index; $LOCI_INDEX_BUDGET overrides, 0 turns it off."""
+    try:
+        return max(0, int(os.environ["LOCI_INDEX_BUDGET"]))
+    except (KeyError, ValueError):
+        return DEFAULT_BUDGETS["session_start"]
 
 
 def _session_db_path() -> Path:
@@ -97,6 +106,28 @@ class SessionState:
                 "INSERT OR REPLACE INTO delivered VALUES (?,?,?,?,?)",
                 [(self.root_hash, self.session_id, rid, rev, ts) for rid, rev in items],
             )
+
+    def mark_listed(self, items: list[tuple[str, int]]) -> None:
+        """Remember what the index showed: prompts skip it, tool triggers may still repeat it once."""
+        if not self.session_id or not items:
+            return
+        ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with closing(self._connect()) as conn, conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO session_meta VALUES (?,?,?,?,?)",
+                [(self.root_hash, self.session_id, f"listed:{rid}", str(rev), ts) for rid, rev in items],
+            )
+
+    def already_listed(self, record_id: str, revision: int) -> bool:
+        return self.get_meta(f"listed:{record_id}") == str(revision)
+
+    def reset(self) -> None:
+        """Forget what was delivered: the client dropped it from the context."""
+        if not self.session_id:
+            return
+        with closing(self._connect()) as conn, conn:
+            for table in ("delivered", "session_meta"):
+                conn.execute(f"DELETE FROM {table} WHERE root_hash=? AND session_id=?", (self.root_hash, self.session_id))
 
     def get_meta(self, key: str, default: str = "") -> str:
         if not self.session_id:
@@ -296,119 +327,61 @@ def render_hits(
     return output, delivered, estimate_tokens(output)
 
 
-def render_catalog(
-    store, project: dict | None, *, budget: int = CATALOG_BUDGET, first: list | None = None,
-) -> tuple[str, list[str], int]:
-    """One short line per active record, closest areas first, for a model to choose from.
-
-    first: search hits worth listing on top. Returns (text, listed ids, tokens).
-    """
-    areas = {project["area"], *project.get("alias_areas", [])} if project else set()
-    lead = [h.record["id"] for h in first or []]
-
-    def order(rec: dict) -> tuple:
-        area = rec.get("area", "")
-        distance = 0 if area in areas else {"user": 1, "tools": 2, "env": 2}.get(area, 9)
-        return (lead.index(rec["id"]) if rec["id"] in lead else len(lead), distance, rec["id"])
-
-    records = [
-        r for r in store.records(normalize=True)
-        if r["status"] == "active" and effective_kind(r) != "episode"
-        and (r["id"] in lead or order(r)[1] < 9)
-    ]
-    lines: list[str] = []
-    listed: list[str] = []
-    used = 0
-    for rec in sorted(records, key=order):
-        line = f"- {short_id(rec['id'])}: {make_l0(rec.get('l0') or rec['title'], max_words=9)}"
-        if used + len(line) + 1 > budget * 4 - 40:
-            lines.append(f"... and {len(records) - len(listed)} more")
-            break
-        lines.append(line)
-        listed.append(rec["id"])
-        used += len(line) + 1
-    text = "\n".join(lines)
-    return text, listed, estimate_tokens(text)
+INDEX_SECTIONS = (("user", "rules and preferences"), ("project", "this project"), ("tools", "tools"), ("env", "environment"))
 
 
-def render_session_map(
-    store,
-    project: dict | None,
-    *,
-    budget: int = DEFAULT_BUDGETS["session_start"],
-    session: SessionState | None = None,
+def _index_line(rec: dict) -> str:
+    text = " ".join((rec.get("l0") or make_l0(rec["title"])).split())
+    # Rules are meant to be followed straight from the index; the rest only has to be recognizable.
+    if effective_kind(rec) != "rule" and len(text) > INDEX_LINE_CHARS:
+        text = text[:INDEX_LINE_CHARS].rsplit(" ", 1)[0] + "…"
+    return f"- {short_id(rec['id'])}: {text}"
+
+
+def render_index(
+    store, project: dict | None, *, budget: int | None = None, first: list | None = None,
 ) -> tuple[str, list[tuple[str, int]], int]:
-    """Render SessionStart map: user rules in L0 + room plates of the current project."""
-    records = store.records(normalize=True)
-    rooms = store.room_summaries()
-    header = format_header(project=project)
-    lines: list[str] = []
-    delivered: list[tuple[str, int]] = []
+    """One line per record that applies here, so the model itself picks by meaning.
 
-    if header:
-        lines.append(header)
-
-    # 1. User rules (L0) — always prioritized.
-    user_rules = sorted(
-        [r for r in records if r["status"] == "active" and r.get("area") == "user" and effective_kind(r) == "rule"],
-        key=lambda r: r["id"],
-    )
-    for rec in user_rules:
-        if session and session.already_delivered(rec["id"], rec.get("revision", 1)):
+    Rules come first within each section, then the most recently updated. What exceeds the budget
+    is dropped from the largest section, whose oldest records matter least.
+    first: ids to put on top. Returns (text, [(id, revision)], tokens).
+    """
+    budget = index_budget() if budget is None else budget
+    areas = {project["area"], *project.get("alias_areas", [])} if project else set()
+    sections: dict[str, list[dict]] = {key: [] for key, _ in INDEX_SECTIONS}
+    lead: list[dict] = []
+    for rec in store.records(normalize=True):
+        if rec["status"] != "active" or effective_kind(rec) == "episode":
             continue
-        line = format_record_line(rec, level="L0")
-        if estimate_tokens("\n".join(lines + [line])) <= budget:
-            lines.append(line)
-            delivered.append((rec["id"], rec.get("revision", 1)))
+        area = "project" if rec["area"] in areas else rec["area"]
+        if rec["id"] in (first or []):
+            lead.append(rec)
+        elif area in sections:
+            sections[area].append(rec)
+    for records in sections.values():
+        records.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+        records.sort(key=lambda r: effective_kind(r) != "rule")
+    lead.sort(key=lambda r: first.index(r["id"]))
 
-    # 2. Active project room plates (concise 1-line summary per room).
-    proj_areas = set()
-    if project:
-        proj_areas.add(project["area"])
-        proj_areas.update(project.get("alias_areas", []))
-    proj_rooms = sorted(
-        [info for info in rooms.values() if info["area"] in proj_areas],
-        key=lambda i: i["room"],
-    )
-    if proj_rooms:
-        plate_header = "rooms:"
-        if estimate_tokens("\n".join(lines + [plate_header])) <= budget:
-            lines.append(plate_header)
-            for info in proj_rooms:
-                summary_lines = [ln.strip() for ln in info["summary"].splitlines() if ln.strip() and not ln.startswith("#")]
-                plate = summary_lines[0] if summary_lines else ""
-                plate_short = plate[:95].rstrip(".,;:")
-                rname = info["room"].split("/", 1)[1] if "/" in info["room"] else info["room"]
-                entry = f"  {rname}: {plate_short}"
-                if estimate_tokens("\n".join(lines + [entry])) <= budget:
-                    lines.append(entry)
-                else:
-                    break
+    def build() -> str:
+        lines = [format_header(project=project)] if project else []
+        lines += [_index_line(r) for r in lead]
+        for key, title in INDEX_SECTIONS:
+            if sections[key]:
+                lines += [f"{title}:", *(_index_line(r) for r in sections[key])]
+        if omitted:
+            lines.append(f"({omitted} more: search with recall)")
+        return "\n".join(lines)
 
-    # 3. Active project rules/routes if budget remains.
-    proj_rules = sorted(
-        [
-            r for r in records
-            if r["status"] == "active"
-            and r.get("area") in proj_areas
-            and effective_kind(r) in {"rule", "route"}
-        ],
-        key=lambda r: (effective_kind(r) != "rule", r["id"]),
-    )
-    for rec in proj_rules:
-        if session and session.already_delivered(rec["id"], rec.get("revision", 1)):
-            continue
-        line = format_record_line(rec, level="L0")
-        if estimate_tokens("\n".join(lines + [line])) <= budget:
-            lines.append(line)
-            delivered.append((rec["id"], rec.get("revision", 1)))
-
-    if len(lines) <= (1 if header else 0):
-        return "", [], 0
-
-    output = "\n".join(lines)
-    if session and delivered:
-        session.mark_delivered(delivered)
-        if header:
-            session.set_meta("last_header", header)
-    return output, delivered, estimate_tokens(output)
+    omitted = 0
+    text = build()
+    while estimate_tokens(text) > budget:
+        largest = max(sections.values(), key=len)
+        if not largest:
+            break
+        largest.pop()
+        omitted += 1
+        text = build()
+    listed = [(r["id"], r.get("revision", 1)) for r in (*lead, *(r for key, _ in INDEX_SECTIONS for r in sections[key]))]
+    return (text, listed, estimate_tokens(text)) if listed else ("", [], 0)

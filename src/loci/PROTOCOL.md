@@ -24,7 +24,7 @@ of truth; the SQLite index (`index.sqlite3`) is disposable.
 ## MCP tools
 
 1. `recall(query?, level?, budget?, cwd?)`: search; a record id as `query` returns that record at L1/L2.
-   With no query or no close match, it lists what is stored.
+   With no query it returns the memory index; with no close match, a short one.
 2. `remember(text, why?, kind?, anchors?, supersedes?, area?, provenance?, cwd?)`: create, merge a duplicate, or report a conflict.
 3. `forget(id, reason, replacement?)`: retire a record and keep its history.
 

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from loci import Store
 from loci.consolidate import consolidate
 from loci.entities import extract_entities, match_anchor
-from loci.format import SessionState, render_hits
+from loci.format import SessionState, render_hits, render_index
 from loci.hooks import process_hook
 from loci.remember import detect_contradiction, remember
 from loci.retrieval import search_records
@@ -228,6 +228,41 @@ class HookTests(Base):
         quoted = "Summary of the worker. " + "It always writes long logs. " * 40
         self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt=quoted), "")
 
+    def test_index_replaces_word_matches_but_not_tool_triggers(self):
+        remember(self.store, "Always sign commits with the team key", area="user", anchors=["command:git commit*"])
+        start = self.hook("claude", "SessionStart", session_id="i")
+        self.assertIn("- always-sign-commits-with-the-team-key: Always sign", start)
+        self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt="sign commits", session_id="i"), "")
+        call = {"session_id": "i", "tool_name": "Bash", "tool_input": {"command": "git commit -m x"}}
+        self.assertIn("team key", self.hook("claude", "PreToolUse", **call))
+        self.assertEqual(self.hook("claude", "PreToolUse", **call), "")
+        # A record saved later is not in the index, so its words still bring it in.
+        remember(self.store, "Invoices round per line", area="user")
+        self.assertIn("per line", self.hook("claude", "UserPromptSubmit", prompt="invoices round", session_id="i"))
+
+    def test_index_returns_after_compaction_but_not_on_resume(self):
+        remember(self.store, "Always answer briefly", area="user")
+        def start(source):
+            return self.hook("claude", "SessionStart", session_id="c", source=source)
+        self.assertIn("briefly", start("startup"))
+        self.assertEqual(start("resume"), "")
+        self.assertIn("briefly", start("compact"))
+        self.assertIn("briefly", start("clear"))
+
+    def test_index_fits_the_budget_and_keeps_rules(self):
+        for i in range(120):
+            self.store.put({
+                "id": f"tools/bulk/fact-{i}", "title": f"Fact {i}", "l0": f"fact {i} about " + "something long " * 12,
+                "body": "x", "sources": ["test"],
+            })
+        remember(self.store, "Always answer briefly", area="user")
+        text, listed, tokens = render_index(self.store, None, budget=500)
+        self.assertLessEqual(tokens, 500)
+        self.assertIn("briefly", text)
+        self.assertIn(f"({121 - len(listed)} more", text)
+        with mock.patch.dict(os.environ, {"LOCI_INDEX_BUDGET": "0"}):
+            self.assertEqual(self.hook("claude", "SessionStart", session_id="off"), "")
+
     def test_branch_records_arrive_once_and_never_as_noise(self):
         repo = self.tmp / "repo"
         subprocess.run(["git", "init", "-q", "-b", "feat/ACME-7", str(repo)], check=True)
@@ -263,7 +298,7 @@ class HookTests(Base):
         remember(self.store, "Every pull request needs a changelog", area="user", anchors=["topic:pull request"])
         self.assertIn("changelog", self.hook("claude", "UserPromptSubmit", prompt="open the pull request"))
         event = "<task-notification><summary>pull request CI completed</summary></task-notification>"
-        for prompt in (event, "[SYSTEM NOTIFICATION - NOT USER INPUT]\n" + event):
+        for prompt in (event, "Another Claude session sent a message:\n<agent-message>pull request</agent-message>", "[SYSTEM NOTIFICATION - NOT USER INPUT]\n" + event):
             self.assertEqual(self.hook("claude", "UserPromptSubmit", prompt=prompt), "")
 
     def test_attachment_only_prompt_gets_nothing(self):
@@ -301,7 +336,7 @@ class HookTests(Base):
             self.assertEqual((result.returncode, result.stdout), (0, ""), (client, event))
         payload = json.dumps({"cwd": str(self.tmp)})
         self.assertIn("additionalContext", json.loads(run("claude", "SessionStart", payload).stdout)["hookSpecificOutput"])
-        self.assertIn("[rule]", run("generic", "SessionStart", payload).stdout)
+        self.assertIn("always-answer-briefly", run("generic", "SessionStart", payload).stdout)
 
     def test_consolidate_expires_episodes(self):
         self.store.put({

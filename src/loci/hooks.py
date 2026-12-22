@@ -11,7 +11,7 @@ import sys
 
 from .clients import get_client
 from .entities import ISSUE_RE, match_anchors
-from .format import SessionState, format_header, render_hits, render_session_map
+from .format import SessionState, format_header, index_budget, render_hits, render_index
 from .lang import DURABLE_CUES, REPEATED_CUES
 from .remember import _content_tokens, _jaccard, remember
 from .retrieval import SearchHit, search_records
@@ -97,8 +97,16 @@ FOCUS_CHARS = 300
 _PLACEHOLDERS = re.compile(r"\[(?:image|pasted)[^\]]*\]|```.*?```|</?[a-z][^>]*>", re.IGNORECASE | re.DOTALL)
 
 
+INDEX_NOTE = (
+    "Memory index (Loci). Follow the rules listed. Before acting on any other topic listed here, "
+    "read its record: recall(\"<id>\")."
+)
+
 # Events that clients submit as if they were prompts. Nobody is asking anything.
-_AUTOMATED = re.compile(r"\s*(?:<task-notification>|\[SYSTEM NOTIFICATION|<system-reminder>\s*\[SYSTEM NOTIFICATION)")
+_AUTOMATED = re.compile(
+    r"\s*(?:<system-reminder[^>]*>\s*)?"
+    r"(?:<task-notification>|\[SYSTEM NOTIFICATION|<agent-message|Another Claude session sent a message)"
+)
 
 
 def _focus(prompt: str) -> str:
@@ -167,15 +175,18 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
         project = None
 
     if event == "SessionStart":
-        text, delivered, tokens = render_session_map(
-            store,
-            project,
-            budget=DEFAULT_BUDGETS["session_start"],
-            session=session,
-        )
-        if delivered:
-            log_injection("SessionStart", tokens, [rid for rid, _ in delivered], client=client, session_id=session_id)
-        return _hook_response(native_event, text)
+        if session and payload.get("source") in {"clear", "compact"}:
+            session.reset()
+        elif session and session.get_meta("indexed"):
+            return {}  # resumed: the index is still in the conversation
+        text, listed, tokens = render_index(store, project)
+        if not listed or not index_budget():
+            return {}
+        if session:
+            session.mark_listed(listed)
+            session.set_meta("indexed", "1")
+        log_injection("SessionStart", tokens, [rid for rid, _ in listed], client=client, session_id=session_id)
+        return _hook_response(native_event, f"{INDEX_NOTE}\n{text}")
 
     if event == "UserPromptSubmit":
         prompt = _extract_prompt_text(payload)
@@ -212,6 +223,9 @@ def process_hook(store, client: str, native_event: str, payload: dict) -> dict:
             session.set_meta("branch", branch)
             known = {h.record["id"] for h in hits}
             hits += [h for h in _branch_records(store, branch) if h.record["id"] not in known]
+        if session:
+            # The model already has these in the index and chooses better than a word match.
+            hits = [h for h in hits if not session.already_listed(h.record["id"], h.record.get("revision", 1))]
         route = match_active_route(store, anchors=anchors, query=focus)
         header = format_header(project=project, issue=issues[0] if issues else None, route=route)
         text, delivered, tokens = render_hits(

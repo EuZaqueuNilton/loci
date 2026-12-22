@@ -8,7 +8,7 @@ import sqlite3
 import sys
 
 from .consolidate import consolidate, format_consolidate_report
-from .format import SessionState, format_header, format_record_line, render_hits, render_session_map
+from .format import SessionState, format_header, format_record_line, render_hits, render_index
 from .remember import remember
 from .retrieval import search_records
 from .routes import list_routes, match_active_route
@@ -109,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
     trc = cmds.add_parser("trace", help="show what replaced a record and its links")
     trc.add_argument("id")
 
-    mp = cmds.add_parser("map", help="starting map: user rules and project rooms")
+    mp = cmds.add_parser("map", help="memory index: one line per record that applies here")
     mp.add_argument("--cwd", default=".")
     mp.add_argument("--budget", type=int, default=DEFAULT_BUDGETS["session_start"])
     mp.add_argument("--session")
@@ -321,8 +321,7 @@ def main(argv: list[str] | None = None) -> int:
                 proj = project_identity(args.cwd)
             except (OSError, ValueError):
                 pass
-            session = SessionState(store.root, args.session) if args.session else None
-            text, delivered, tokens = render_session_map(store, proj, budget=args.budget, session=session)
+            text, delivered, tokens = render_index(store, proj, budget=args.budget)
             if delivered:
                 log_injection("map", tokens, [rid for rid, _ in delivered], client="cli", session_id=args.session)
             _print_out({"tokens": tokens, "delivered": [rid for rid, _ in delivered], "rendered": text}, as_json, text or "(empty)")

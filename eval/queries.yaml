@@ -125,7 +125,7 @@
 - id: t08_session_start
   mode: session_start
   cwd: "{project}"
-  max_tokens: 400
+  max_tokens: 2400
   expect: ["commit-no-signature"]
 
 - id: n01_noise_generic_review
