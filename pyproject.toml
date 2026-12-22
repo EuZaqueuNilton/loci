@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loci-mcp"
+dynamic = ["version"]
+description = "Local, agent-agnostic memory for coding agents: Markdown records, contextual triggers, MCP server and hooks."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Loci Contributors" }]
+requires-python = ">=3.11"
+keywords = ["mcp", "memory", "ai-agent", "claude-code", "codex", "gemini-cli", "cursor"]
+classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+]
+dependencies = [
+  "mcp>=1.0",
+]
+
+[project.urls]
+Repository = "https://github.com/EuZaqueuNilton/loci"
+
+[project.scripts]
+loci = "loci.cli:main"
+loci-mcp = "loci.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.dynamic]
+version = {attr = "loci.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+loci = ["PROTOCOL.md"]

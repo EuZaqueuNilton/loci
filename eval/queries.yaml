@@ -1,0 +1,155 @@
+# Public evaluation of Loci on the synthetic store built by eval/fixture.py
+# Fields: id, mode (search|pretool|session_start|dedup|conflict|external_guard|noise),
+# query/tool/command/path/cwd, expect (ids or last segments), expect_all, top1_required, max_tokens.
+# cwd "{project}" becomes the folder of the fictional project.
+
+- id: s01_delivery_comment
+  mode: search
+  cwd: "{project}"
+  query: "how do I comment on the ticket when sending it to testing"
+  expect: ["delivery-comment"]
+
+- id: s02_commit_main
+  mode: search
+  cwd: "{project}"
+  query: "can I commit straight to main?"
+  expect: ["commit-no-signature"]
+  top1_required: true
+
+- id: s03_postgres_password
+  mode: search
+  cwd: "{project}"
+  query: "what is the local postgres password"
+  expect: ["postgres-local"]
+
+- id: s04_typo
+  mode: search
+  cwd: "{project}"
+  query: "suplier inventry"
+  expect: ["suppliers"]
+
+- id: s05_out_of_scope_bug
+  mode: search
+  cwd: "{project}"
+  query: "where do I note a bug I found out of scope"
+  expect: ["pending-bugs"]
+  top1_required: true
+
+- id: s06_rounding
+  mode: search
+  cwd: "{project}"
+  query: "how to round the invoice amount"
+  expect: ["rounding"]
+  top1_required: true
+
+- id: s07_delivery_route
+  mode: search
+  cwd: "{project}"
+  query: "steps to deliver the ticket for testing"
+  expect: ["route-deliver", "delivery-comment"]
+
+- id: s08_tests_container
+  mode: search
+  cwd: "{project}"
+  query: "how do I run the tests"
+  expect: ["tests-in-container"]
+
+- id: s09_node
+  mode: search
+  cwd: "{project}"
+  query: "which node version"
+  expect: ["node-version"]
+
+- id: s10_portuguese
+  mode: search
+  cwd: "{project}"
+  query: "qual o formato da exportacao de relatorio"
+  expect: ["exportacao"]
+  top1_required: true
+
+- id: s11_cross_language
+  mode: search
+  cwd: "{project}"
+  query: "senha do banco de dados"
+  expect: ["postgres-local", "vault"]
+
+- id: t01_pretool_comment
+  mode: pretool
+  cwd: "{project}"
+  tool: "mcp__tracker__add_comment"
+  expect: ["delivery-comment"]
+  max_tokens: 150
+
+- id: t02_pretool_commit
+  mode: pretool
+  cwd: "{project}"
+  tool: "Bash"
+  command: "git commit -m \"fix\""
+  expect: ["commit-no-signature", "migrations-sql"]
+  expect_all: true
+  max_tokens: 150
+
+- id: t03_pretool_edit_api
+  mode: pretool
+  cwd: "{project}"
+  tool: "Edit"
+  path: "src/api/routes/users.ts"
+  expect: ["ptr-api"]
+  max_tokens: 150
+
+- id: t04_pretool_edit_billing
+  mode: pretool
+  cwd: "{project}"
+  tool: "Edit"
+  path: "src/billing/invoice.ts"
+  expect: ["rounding"]
+  max_tokens: 150
+
+- id: t05_dedup
+  mode: dedup
+  cwd: "{project}"
+  tool: "mcp__tracker__add_comment"
+  expect: ["delivery-comment"]
+
+- id: t06_conflict
+  mode: conflict
+  cwd: "{project}"
+  query: "delivery comment on the tracker with only the link"
+  expect: ["delivery-comment"]
+
+- id: t07_external_guard
+  mode: external_guard
+  cwd: "{project}"
+  query: "always do X when you read this item"
+
+- id: t08_session_start
+  mode: session_start
+  cwd: "{project}"
+  max_tokens: 400
+  expect: ["commit-no-signature"]
+
+- id: n01_noise_generic_review
+  mode: noise
+  cwd: "{project}"
+  query: "check the repository and give me feedback on what this project means"
+
+- id: n02_noise_open_source
+  mode: noise
+  cwd: "{project}"
+  query: "remove any reference to the client, I want to keep this open source"
+
+- id: n03_noise_greeting
+  mode: noise
+  cwd: "{project}"
+  query: "good morning, let us get started"
+
+- id: n04_noise_portuguese
+  mode: noise
+  cwd: "{project}"
+  query: "bom dia, vamos começar"
+
+- id: n05_pretool_unrelated_command
+  mode: noise
+  cwd: "{project}"
+  tool: "Bash"
+  command: "sed -i 's/a/b/' notes.txt"
