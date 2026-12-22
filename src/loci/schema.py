@@ -60,7 +60,8 @@ KIND_WEIGHTS = {
 }
 
 DEFAULT_BUDGETS = {
-    "session_start": 400,
+    # Claude Code cuts hook output at 10,000 characters; this stays below it.
+    "session_start": 2300,
     "prompt": 300,
     "tool": 150,
 }

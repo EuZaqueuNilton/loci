@@ -9,7 +9,7 @@ try:
 except ImportError:  # pragma: no cover - fallback for mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer
 
-from .format import CATALOG_BUDGET, format_header, format_record_line, render_catalog, render_hits
+from .format import SHORT_INDEX_BUDGET, format_header, format_record_line, render_hits, render_index
 from .remember import remember as remember_record
 from .retrieval import search_records
 from .routes import match_active_route
@@ -36,8 +36,8 @@ def create_server(root: str | Path | None = None) -> _MCPServer:
     mcp = _MCPServer("loci", instructions=INSTRUCTIONS)
 
     @mcp.tool(description="Search memory for this project and user. Give 2 to 6 key terms plus synonyms (it matches words, not meaning). "
-        "A record id returns that record in full (level L2). With no query, or no close match, it lists what is stored, "
-        "so you can pick by meaning.")
+        "A record id returns that record in full (level L2). With no query it returns the memory index: "
+        "call it that way first if the session did not start with one.")
     def recall(query: str = "", level: str = "L0", budget: int = DEFAULT_BUDGETS["prompt"], cwd: str = "") -> str:
         budget = max(40, min(int(budget), 2000))
         level_up = (level or "L0").upper()
@@ -69,9 +69,13 @@ def create_server(root: str | Path | None = None) -> _MCPServer:
         hits = [h for h in found if h.strong]
         if not hits:
             # Word search failed: the model is better than any index at choosing by meaning.
-            text, listed, tokens = render_catalog(store, proj, budget=max(budget, CATALOG_BUDGET), first=found[:3])
+            text, listed, tokens = render_index(
+                store, proj,
+                budget=max(budget, SHORT_INDEX_BUDGET if q else DEFAULT_BUDGETS["session_start"]),
+                first=[h.record["id"] for h in found[:3]],
+            )
             if listed:
-                log_injection("mcp_catalog", tokens, listed, client="mcp")
+                log_injection("mcp_index", tokens, [rid for rid, _ in listed], client="mcp")
             return (("No close match. " if q else "") + "Stored records; call recall with an id to read one:\n" + text) if text else "(memory is empty)"
         route = match_active_route(store, query=q)
         header = format_header(project=proj, route=route)

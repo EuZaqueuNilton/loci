@@ -7,7 +7,7 @@ any other agent you describe in a small JSON file.
 
 - **Your files:** records are Markdown in a folder you own. The SQLite index is disposable.
 - **Contextual triggers:** a record can be anchored to a path, command, tool, or topic, and shows up when the agent gets there.
-- **Quiet by default:** strict token budgets, no repeats within a session, and nothing injected when nothing is relevant.
+- **Quiet by default:** token budgets, no repeats within a session, and nothing added to a prompt when nothing is relevant.
 - **Agents know when to use it:** setup writes clear cues for when to recall and when to remember into each agent's global instruction file.
 - **Conflict detection:** a new rule that contradicts an old one is reported, not silently stored. Replaced records keep their history.
 - **Guarded:** text from web pages or issues can never become a rule, and credentials are refused in records.
@@ -84,15 +84,16 @@ echo '{"cwd": "'"$PWD"'", "session_id": "42", "prompt": "how do I deploy?"}' | l
 
 ## When agents recall and remember
 
-Three layers cover the right moment, from automatic to deliberate:
+The model chooses by meaning; Loci handles the moments a model would miss.
 
-1. **Hooks** deliver user rules at session start, records about the current branch once per session, and records that
-   match a prompt or tool call. A long prompt needs two words in common with a record, and at most four matches are delivered.
+1. **Index.** A session opens with one line per record that applies here: your rules, this project, tools, and environment.
+   The model follows the rules and reads any other record with `recall("<id>")` when a request touches it.
+   It costs up to 2,300 tokens once per session, and comes back after the context is compacted.
+2. **Triggers.** A record anchored to a command, path, or tool shows up when the agent gets there. Prompts bring in only
+   records that are not in the index, such as new ones or those that did not fit, and only on strong evidence.
    Records of another project stay out unless you name their issue key.
-2. **Instructions** in the agent's root file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) say when to call `recall`, such as before asking
-   you something you may have answered already, and when to call `remember`, such as right after you correct the agent.
-3. **The catalog** covers different wording. Search matches words, not meaning, so when nothing is close, `recall` lists
-   what is stored and the model picks by meaning.
+3. **Instructions.** The agent's root file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) says when to call `recall` and when to
+   call `remember`, such as right after you correct the agent. Without hooks, `recall` with no arguments returns the index.
 
 If you correct an agent and nothing is saved, it gets one reminder, in clients with a stop hook.
 
@@ -107,7 +108,7 @@ If you correct an agent and nothing is saved, it gets one reminder, in clients w
 | `loci show <id>` / `loci trace <id>` | Read a full record / see what replaced it. |
 | `loci remember "text" [--why] [--kind] [--area] [--anchor type:pattern] [--supersedes id]` | Save, merge a duplicate, or report a conflict. |
 | `loci forget <id> --reason "..."` | Retire a record, keeping its history. |
-| `loci map` / `loci route [query]` | Starting map of a project / step-by-step routes. |
+| `loci map` / `loci route [query]` | The index a session starts with / step-by-step routes. |
 | `loci consolidate [--apply]` | Expire checkpoints; list duplicates and contradictions. |
 | `loci stats` | Local usage metrics. |
 | `loci secret set\|run` | Keep credentials in the system vault. |
@@ -124,6 +125,7 @@ From Python, use `from loci import Store`.
 | Records | `~/.local/share/loci/store` | `LOCI_HOME` or `--root` |
 | Metrics, session state, backups | `~/.local/share/loci` | `LOCI_STATE_DIR` |
 | Custom clients | `~/.config/loci/clients.json` | `XDG_CONFIG_HOME` |
+| Index size | 2,300 tokens | `LOCI_INDEX_BUDGET` (0 turns it off) |
 
 Backups hold copies of your agents' config files, so treat that folder as private.
 A store at the earlier default, `~/.codex/knowledge`, is still used when the new folder does not exist.
